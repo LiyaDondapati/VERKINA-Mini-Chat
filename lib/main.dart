@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 
 void main() {
   runApp(const MiniChatApp());
@@ -58,6 +61,8 @@ class _ChatScreenState extends State<ChatScreen> {
 
   final ScrollController scrollController = ScrollController();
 
+  bool isTranslating = false;
+
   final List<ChatMessage> messages = [
     ChatMessage(
       sender: 'Ravi',
@@ -96,25 +101,81 @@ class _ChatScreenState extends State<ChatScreen> {
     ),
   ];
 
+  // Translate English text into Telugu
+  Future<String> translateToTelugu(String text) async {
+    final uri = Uri.https('translate.googleapis.com', '/translate_a/single', {
+      'client': 'gtx',
+      'sl': 'en',
+      'tl': 'te',
+      'dt': 't',
+      'q': text,
+    });
+
+    final response = await http.get(uri).timeout(const Duration(seconds: 15));
+
+    if (response.statusCode != 200) {
+      throw Exception('Translation service unavailable');
+    }
+
+    final data = jsonDecode(response.body);
+
+    final translatedText = (data[0] as List)
+        .map((part) => part[0]?.toString() ?? '')
+        .join();
+
+    if (translatedText.trim().isEmpty) {
+      throw Exception('Empty translation received');
+    }
+
+    return translatedText;
+  }
+
   // Send a message
-  void sendMessage() {
+  Future<void> sendMessage() async {
     final text = messageController.text.trim();
 
-    if (text.isEmpty) return;
+    if (text.isEmpty || isTranslating) return;
+
+    messageController.clear();
+
+    setState(() {
+      isTranslating = true;
+    });
+
+    String teluguText;
+    bool translationFailed = false;
+
+    try {
+      teluguText = await translateToTelugu(text);
+    } catch (e) {
+      teluguText = text;
+      translationFailed = true;
+      debugPrint('Translation error: $e');
+    }
+
+    if (!mounted) return;
 
     setState(() {
       messages.add(
         ChatMessage(
           sender: 'Me',
           english: text,
-          telugu: text,
+          telugu: teluguText,
           isMe: true,
           time: DateTime.now(),
         ),
       );
 
-      messageController.clear();
+      isTranslating = false;
     });
+
+    if (translationFailed) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Translation failed. Check your internet connection.'),
+        ),
+      );
+    }
 
     // Scroll to newest message
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -167,7 +228,18 @@ class _ChatScreenState extends State<ChatScreen> {
               },
             ),
           ),
-          MessageInput(controller: messageController, onSend: sendMessage),
+
+          if (isTranslating)
+            const Padding(
+              padding: EdgeInsets.all(8),
+              child: Text('Translating message...'),
+            ),
+
+          MessageInput(
+            controller: messageController,
+            onSend: sendMessage,
+            isTranslating: isTranslating,
+          ),
         ],
       ),
     );
@@ -256,11 +328,13 @@ class MessageBubble extends StatelessWidget {
 class MessageInput extends StatelessWidget {
   final TextEditingController controller;
   final VoidCallback onSend;
+  final bool isTranslating;
 
   const MessageInput({
     super.key,
     required this.controller,
     required this.onSend,
+    required this.isTranslating,
   });
 
   @override
@@ -273,6 +347,7 @@ class MessageInput extends StatelessWidget {
           Expanded(
             child: TextField(
               controller: controller,
+              enabled: !isTranslating,
               onSubmitted: (_) => onSend(),
               decoration: const InputDecoration(
                 hintText: 'Type a message...',
@@ -286,7 +361,7 @@ class MessageInput extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           IconButton.filled(
-            onPressed: onSend,
+            onPressed: isTranslating ? null : onSend,
             icon: const Icon(Icons.send),
             color: Colors.white,
             style: IconButton.styleFrom(backgroundColor: Colors.teal),
